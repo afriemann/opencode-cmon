@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin/tui";
 import type { JSX } from "@opentui/solid";
 import {
   createEffect,
+  createMemo,
   createSignal,
   For,
   onCleanup,
@@ -126,6 +127,113 @@ export function stallToast(data: unknown): {
   };
 }
 
+export interface CacheHitRpcClient {
+  cacheHit(input: { sessionID: string }): Promise<unknown>;
+  events: {
+    on(
+      name: "changed",
+      handler: (event: { data: unknown }) => void,
+    ): () => void;
+  };
+}
+
+export interface CacheHitHub {
+  /** Reactive ratio of the session; null while unknown. Call inside a component. */
+  ratio(sessionID: Accessor<string | undefined>): Accessor<number | null>;
+}
+
+/** Whole percent; `0%` and `100%` only for exact 0 and 1, so a rounded figure never hides a gap. */
+export function formatCacheHit(ratio: number): string {
+  if (ratio <= 0) return "0%";
+  if (ratio >= 1) return "100%";
+  const percent = Math.round(ratio * 100);
+  if (percent < 1) return "<1%";
+  return `${Math.min(percent, 99)}%`;
+}
+
+function ratioOf(reply: unknown): number | null {
+  const ratio = (reply as { ratio?: unknown } | null)?.ratio;
+  return typeof ratio === "number" ? ratio : null;
+}
+
+interface CacheHitEntry {
+  readonly ratio: Accessor<number | null>;
+  readonly setRatio: (ratio: number | null) => void;
+  refs: number;
+  /** Only the latest request of a session may write its value. */
+  token: number;
+}
+
+/**
+ * One shared fetch per displayed session: the first subscriber starts the `changed` listener and the
+ * safety-net poll, the last one stops them. A rejection (including an older server without the method)
+ * clears the value without a retry timer; the next refresh recovers.
+ */
+export function createCacheHitHub(
+  getClient: () => CacheHitRpcClient,
+): CacheHitHub {
+  const entries = new Map<string, CacheHitEntry>();
+  let stop: (() => void) | undefined;
+
+  const refresh = async (sessionID: string, entry: CacheHitEntry) => {
+    const token = (entry.token += 1);
+    let ratio: number | null = null;
+    try {
+      ratio = ratioOf(await getClient().cacheHit({ sessionID }));
+    } catch {
+      // Absent state by design: no error text and no retry for a secondary indicator.
+    }
+    if (token === entry.token) entry.setRatio(ratio);
+  };
+  const refreshAll = (): void => {
+    for (const [sessionID, entry] of entries) void refresh(sessionID, entry);
+  };
+
+  const acquire = (sessionID: string): CacheHitEntry => {
+    let entry = entries.get(sessionID);
+    if (!entry) {
+      const [ratio, setRatio] = createSignal<number | null>(null);
+      entry = { ratio, setRatio, refs: 0, token: 0 };
+      entries.set(sessionID, entry);
+      void refresh(sessionID, entry);
+    }
+    entry.refs += 1;
+    if (!stop) {
+      const off = getClient().events.on("changed", refreshAll);
+      const timer = setInterval(refreshAll, SAFETY_NET_INTERVAL_MS);
+      stop = () => {
+        off();
+        clearInterval(timer);
+      };
+    }
+    return entry;
+  };
+
+  const release = (sessionID: string, entry: CacheHitEntry): void => {
+    entry.refs -= 1;
+    if (entry.refs > 0) return;
+    entry.token += 1;
+    entries.delete(sessionID);
+    if (entries.size === 0) {
+      stop?.();
+      stop = undefined;
+    }
+  };
+
+  return {
+    ratio(sessionID) {
+      const current = createMemo(() => {
+        const id = sessionID();
+        if (!id) return undefined;
+        const entry = acquire(id);
+        onCleanup(() => release(id, entry));
+        return entry;
+      });
+      return () => current()?.ratio() ?? null;
+    },
+  };
+}
+
 export function glyph(open: boolean): string {
   return open ? "▼" : "▶";
 }
@@ -246,6 +354,7 @@ function useCostBlock(context: Plugin.Context) {
 
 export function CostSidebar(props: {
   readonly context: Plugin.Context;
+  readonly cacheRatio?: Accessor<number | null>;
 }): JSX.Element {
   const { feed, view, toggle } = useCostBlock(props.context);
   const theme = props.context.theme;
@@ -253,10 +362,10 @@ export function CostSidebar(props: {
   return (
     <box>
       <box flexDirection="row" gap={1} onMouseDown={toggle}>
-        <text fg={theme.text.base} selectable={false}>
+        <text fg={theme.text.base} selectable={false} flexShrink={0}>
           {glyph(view.open)}
         </text>
-        <box flexDirection="row">
+        <box flexDirection="row" flexShrink={0}>
           <text fg={theme.text.base} selectable={false}>
             <b>This month</b>
             {": "}
@@ -271,6 +380,11 @@ export function CostSidebar(props: {
             {amount(feed.state())}
           </text>
         </box>
+        <Show when={props.cacheRatio?.() != null}>
+          <text fg={theme.text.muted} flexShrink={1} minWidth={0} truncate>
+            {`· cache ${formatCacheHit(props.cacheRatio!()!)}`}
+          </text>
+        </Show>
       </box>
       <Show when={stallLine(feed.state()) !== null}>
         <text fg={theme.text.feedback.error.base}>
@@ -310,6 +424,21 @@ export function CostSidebar(props: {
   );
 }
 
+export function CacheHitStatus(props: {
+  readonly context: Plugin.Context;
+  readonly ratio: Accessor<number | null>;
+}): JSX.Element {
+  return (
+    <Show when={props.ratio() !== null}>
+      <box flexShrink={1} minWidth={0}>
+        <text fg={props.context.theme.text.muted} truncate>
+          {`cache ${formatCacheHit(props.ratio()!)}`}
+        </text>
+      </box>
+    </Show>
+  );
+}
+
 export function CostFooter(props: {
   readonly context: Plugin.Context;
 }): JSX.Element {
@@ -333,9 +462,25 @@ export function CostFooter(props: {
 export default Plugin.define({
   id: "opencode-cmon-tui",
   setup(context) {
+    let client: CacheHitRpcClient | undefined;
+    const cacheHits = createCacheHitHub(
+      () => (client ??= context.client.rpc(CostRpc)),
+    );
     const sidebar = context.ui.slot({
       prepend: "sidebar.content",
-      render: () => <CostSidebar context={context} />,
+      render: (props) => {
+        // Created once per render: a call inside a JSX prop compiles to a getter that would
+        // re-subscribe on every read.
+        const cacheRatio = cacheHits.ratio(() => props.sessionID);
+        return <CostSidebar context={context} cacheRatio={cacheRatio} />;
+      },
+    });
+    const prompt = context.ui.slot({
+      append: "prompt.footer.status",
+      render: (props) => {
+        const ratio = cacheHits.ratio(() => props.sessionID);
+        return <CacheHitStatus context={context} ratio={ratio} />;
+      },
     });
     const footer = context.ui.slot({
       append: "home.footer.status",
@@ -343,6 +488,7 @@ export default Plugin.define({
     });
     return async () => {
       await sidebar();
+      await prompt();
       await footer();
     };
   },

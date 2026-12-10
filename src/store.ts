@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { cacheReadRatio, type CacheTokenSums } from "./cache-hit";
 import { COPILOT_PROVIDER, type TokenCounts } from "./pricing";
 import type {
   AgentTotal,
@@ -692,6 +693,19 @@ export class Store {
       return { agents, models, providers, candidates };
     });
     return { revision: this.revisionCounter, ...read.deferred() };
+  }
+
+  /** Cache hit ratio over all rows recorded for exactly this session (sub-agent sessions excluded). */
+  sessionCacheHit(sessionId: string): number | null {
+    const sums = this.db
+      .query(
+        `SELECT COALESCE(SUM(tokens_input), 0) AS input,
+                COALESCE(SUM(tokens_cache_read), 0) AS cacheRead,
+                COALESCE(SUM(tokens_cache_write), 0) AS cacheWrite
+         FROM cost_entry WHERE session_id = $session`,
+      )
+      .get({ $session: sessionId }) as CacheTokenSums;
+    return cacheReadRatio(sums);
   }
 
   /** Deletes rows older than `cutoff`; returns how many were removed. */

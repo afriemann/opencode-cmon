@@ -345,6 +345,66 @@ describe("store", () => {
     });
   });
 
+  describe("session cache hit", () => {
+    test("Ratio of a session", () => {
+      const store = open();
+      const tokens = { input: 50, cacheRead: 150, cacheWrite: 50 };
+      store.upsertLive(row({ id: "a", tokens }));
+      store.upsertLive(row({ id: "b", tokens }));
+      expect(store.sessionCacheHit("ses_1")).toBe(0.6);
+    });
+
+    test("No cache tokens gives null", () => {
+      const store = open();
+      store.upsertLive(
+        row({ tokens: { input: 100, cacheRead: 0, cacheWrite: 0 } }),
+      );
+      expect(store.sessionCacheHit("ses_1")).toBeNull();
+    });
+
+    test("Unknown session gives null", () => {
+      expect(open().sessionCacheHit("ses_missing")).toBeNull();
+    });
+
+    test("Sub-agent sessions are excluded", () => {
+      const store = open();
+      store.upsertLive(
+        row({
+          id: "parent",
+          tokens: { input: 50, cacheRead: 50, cacheWrite: 0 },
+        }),
+      );
+      store.upsertLive(
+        row({
+          id: "child",
+          sessionId: "ses_child",
+          parentSessionId: "ses_1",
+          tokens: { input: 0, cacheRead: 900, cacheWrite: 0 },
+        }),
+      );
+      expect(store.sessionCacheHit("ses_1")).toBe(0.5);
+    });
+
+    test("Compaction rows and unknown tokens", () => {
+      const store = open();
+      store.upsertLive(
+        row({
+          id: "step",
+          tokens: { input: 100, cacheRead: 100, cacheWrite: 0 },
+        }),
+      );
+      store.upsertLive(
+        row({
+          id: "compaction",
+          kind: "compaction",
+          tokens: { input: 0, cacheRead: 200, cacheWrite: 0 },
+        }),
+      );
+      store.upsertLive(row({ id: "unknown", tokens: null }));
+      expect(store.sessionCacheHit("ses_1")).toBe(0.75);
+    });
+  });
+
   describe("token fill", () => {
     test("idsMissingTokens lists NULL-token rows since a cutoff", () => {
       const store = open();

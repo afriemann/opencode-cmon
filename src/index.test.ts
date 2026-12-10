@@ -331,6 +331,7 @@ interface Reply {
   agents: Array<{ agent: string; micros: number }>;
   models: Array<{ model: string; micros: number }>;
   complete: boolean;
+  cacheRatio?: number | null;
 }
 
 function fakeContext(
@@ -657,6 +658,17 @@ describe("plugin", () => {
     await start(ctx);
     expect(await cacheHit("s")).toEqual({ ratio: 0.5 });
     expect(await cacheHit("ses_missing")).toEqual({ ratio: null });
+  });
+
+  test("Month ratio over all sessions", async () => {
+    const seed = new Store({ dbPath });
+    seed.upsertLive(
+      seedRow("a", { tokens: { input: 50, cacheRead: 50, cacheWrite: 0 } }),
+    );
+    seed.close();
+    const { ctx, summary } = fakeContext();
+    await start(ctx);
+    expect((await summary()).cacheRatio).toBe(0.5);
   });
 
   test("Old rows are removed at startup", async () => {

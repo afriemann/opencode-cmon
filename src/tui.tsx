@@ -352,9 +352,13 @@ function useCostBlock(context: Plugin.Context) {
   return { feed, ...createOpenState(context.storage) };
 }
 
+/** The month's cache hit ratio; null while loading, on error, and on a server that does not send it. */
+function monthCacheRatio(state: FeedState): number | null {
+  return state.kind === "ready" ? (state.summary.cacheRatio ?? null) : null;
+}
+
 export function CostSidebar(props: {
   readonly context: Plugin.Context;
-  readonly cacheRatio?: Accessor<number | null>;
 }): JSX.Element {
   const { feed, view, toggle } = useCostBlock(props.context);
   const theme = props.context.theme;
@@ -380,9 +384,9 @@ export function CostSidebar(props: {
             {amount(feed.state())}
           </text>
         </box>
-        <Show when={props.cacheRatio?.() != null}>
+        <Show when={monthCacheRatio(feed.state()) !== null}>
           <text fg={theme.text.muted} flexShrink={1} minWidth={0} truncate>
-            {`· cache ${formatCacheHit(props.cacheRatio!()!)}`}
+            {`· cache ${formatCacheHit(monthCacheRatio(feed.state())!)}`}
           </text>
         </Show>
       </box>
@@ -432,7 +436,7 @@ export function CacheHitStatus(props: {
     <Show when={props.ratio() !== null}>
       <box flexShrink={1} minWidth={0}>
         <text fg={props.context.theme.text.muted} truncate>
-          {`cache ${formatCacheHit(props.ratio()!)}`}
+          {`cache ${formatCacheHit(props.ratio()!)} ·`}
         </text>
       </box>
     </Show>
@@ -468,16 +472,13 @@ export default Plugin.define({
     );
     const sidebar = context.ui.slot({
       prepend: "sidebar.content",
-      render: (props) => {
-        // Created once per render: a call inside a JSX prop compiles to a getter that would
-        // re-subscribe on every read.
-        const cacheRatio = cacheHits.ratio(() => props.sessionID);
-        return <CostSidebar context={context} cacheRatio={cacheRatio} />;
-      },
+      render: () => <CostSidebar context={context} />,
     });
     const prompt = context.ui.slot({
       append: "prompt.footer.status",
       render: (props) => {
+        // Created once per render: a call inside a JSX prop compiles to a getter that would
+        // re-subscribe on every read.
         const ratio = cacheHits.ratio(() => props.sessionID);
         return <CacheHitStatus context={context} ratio={ratio} />;
       },

@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { testRender } from "@opentui/solid";
 import { createStore, produce } from "solid-js/store";
-import { CostSidebar } from "./tui";
+import plugin, { CacheHitStatus, CostSidebar } from "./tui";
 import type { Summary } from "./types";
 
 const SUMMARY: Summary = {
@@ -18,6 +18,7 @@ interface Setup {
   readonly open?: boolean;
   readonly width?: number;
   readonly summary?: () => Promise<Summary>;
+  readonly ratio?: number | null;
 }
 
 function context({ open = true, summary }: Setup, saves: unknown[]) {
@@ -54,7 +55,12 @@ async function render(setup: Setup = {}) {
   const { width = 40 } = setup;
   const saves: unknown[] = [];
   const t = await testRender(
-    () => <CostSidebar context={context(setup, saves)} />,
+    () => (
+      <CostSidebar
+        context={context(setup, saves)}
+        cacheRatio={() => setup.ratio ?? null}
+      />
+    ),
     { width, height: 8 },
   );
   const frame = async (): Promise<string[]> => {
@@ -198,5 +204,97 @@ describe("sidebar selection", () => {
     expect(selected).not.toContain("View");
     expect(selected).not.toContain("▼");
     t.renderer.destroy();
+  });
+});
+
+describe("sidebar cache hit", () => {
+  test("Header with a ratio", async () => {
+    const { t, frame } = await render({ open: false, ratio: 0.87, width: 40 });
+    expect((await frame())[0]!.trimEnd()).toBe(
+      "▶ This month: $12.34 · cache 87%",
+    );
+    t.renderer.destroy();
+  });
+
+  test("Header without a ratio", async () => {
+    const { t, frame } = await render({ ratio: null });
+    expect((await frame()).join("\n")).not.toContain("cache");
+    t.renderer.destroy();
+  });
+
+  test("Opened block keeps the ratio", async () => {
+    const { t, frame } = await render({ open: true, ratio: 0.87 });
+    expect((await frame())[0]!.trimEnd()).toBe(
+      "▼ This month: $12.34 · cache 87%",
+    );
+    t.renderer.destroy();
+  });
+
+  test("Narrow width truncates the ratio first", async () => {
+    const { t, frame } = await render({ open: false, ratio: 0.87, width: 24 });
+    expect((await frame())[0]!).toStartWith("▶ This month: $12.34");
+    t.renderer.destroy();
+  });
+});
+
+describe("prompt footer cache hit", () => {
+  async function renderStatus(ratio: number | null) {
+    const t = await testRender(
+      () => (
+        <CacheHitStatus
+          context={context({}, [])}
+          ratio={() => ratio}
+        />
+      ),
+      { width: 30, height: 2 },
+    );
+    await Bun.sleep(20);
+    await t.renderOnce();
+    const text = t.captureCharFrame();
+    t.renderer.destroy();
+    return text;
+  }
+
+  test("Shown beside the prompt", async () => {
+    expect(await renderStatus(0.87)).toContain("cache 87%");
+  });
+
+  test("Shown in shell mode", async () => {
+    const claims: Array<{
+      append?: string;
+      render: (props: unknown) => never;
+    }> = [];
+    const base = context({}, []) as unknown as Record<string, unknown>;
+    const fake = {
+      ...base,
+      client: {
+        rpc: () => ({
+          cacheHit: async () => ({ ratio: 0.87 }),
+          events: { on: () => () => {} },
+        }),
+      },
+      ui: {
+        slot: (claim: (typeof claims)[number]) => (
+          claims.push(claim),
+          async () => {}
+        ),
+      },
+    };
+    (plugin as unknown as { setup: (c: unknown) => unknown }).setup(fake);
+    const claim = claims.find((c) => c.append === "prompt.footer.status")!;
+    const t = await testRender(
+      () =>
+        claim.render({ sessionID: "ses_1", mode: "shell", showDetails: false }),
+      { width: 30, height: 2 },
+    );
+    await Bun.sleep(20);
+    await t.renderOnce();
+    const frame = t.captureCharFrame();
+    t.renderer.destroy();
+    expect(frame).toContain("cache 87%");
+  });
+
+  test("Absent without a session or ratio", async () => {
+    expect(await renderStatus(null)).not.toContain("cache");
   });
 });

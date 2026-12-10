@@ -104,6 +104,10 @@ export default Plugin.define({
     store.prune(cutoff());
 
     registration.current = await ctx.rpc.register(CostRpc, {
+      cacheHit: async (input: unknown) => {
+        const { sessionID } = input as { sessionID: string };
+        return { ratio: store.sessionCacheHit(sessionID) };
+      },
       summary: async (input: unknown) => {
         const { from, to } = input as { from: number; to: number };
         const inputs = store.summaryInputs(from, to);

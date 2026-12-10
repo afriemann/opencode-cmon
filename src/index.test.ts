@@ -356,6 +356,9 @@ function fakeContext(
     throw new Error("rpc not registered");
   };
   let listCalls = 0;
+  let cacheHitHandler: (input: unknown) => Promise<unknown> = async () => {
+    throw new Error("rpc not registered");
+  };
   let openGate: () => void = () => {};
   const gate = new Promise<void>((resolve) => (openGate = resolve));
   const catalog = { data: options.catalog ?? [] };
@@ -371,9 +374,13 @@ function fakeContext(
     rpc: {
       register: async (
         _rpc: unknown,
-        handlers: { summary: (input: unknown) => Promise<Reply> },
+        handlers: {
+          summary: (input: unknown) => Promise<Reply>;
+          cacheHit: (input: unknown) => Promise<unknown>;
+        },
       ) => {
         summaryHandler = handlers.summary;
+        cacheHitHandler = handlers.cacheHit;
         return {
           events: {
             emit: async (_n: string, d: unknown) => void emitted.push(d),
@@ -447,6 +454,7 @@ function fakeContext(
     toolEditor,
     summary: (from = 0, to = Date.now() + DAY_MS) =>
       summaryHandler({ from, to }),
+    cacheHit: (sessionID: string) => cacheHitHandler({ sessionID }),
     listCalls: () => listCalls,
     openGate: () => openGate(),
     setCatalog: (data: unknown[]) => void (catalog.data = data),
@@ -637,6 +645,18 @@ describe("plugin", () => {
     ]);
     store.close();
     expect(emitted.length).toBe(1);
+  });
+
+  test("Ratio of a session", async () => {
+    const seed = new Store({ dbPath });
+    seed.upsertLive(
+      seedRow("a", { tokens: { input: 50, cacheRead: 50, cacheWrite: 0 } }),
+    );
+    seed.close();
+    const { ctx, cacheHit } = fakeContext();
+    await start(ctx);
+    expect(await cacheHit("s")).toEqual({ ratio: 0.5 });
+    expect(await cacheHit("ses_missing")).toEqual({ ratio: null });
   });
 
   test("Old rows are removed at startup", async () => {

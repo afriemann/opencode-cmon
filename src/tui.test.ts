@@ -1,7 +1,10 @@
 // spec: openspec/specs/cost-display/spec.md
 import { afterEach, describe, expect, jest, test } from "bun:test";
-import { createRoot } from "solid-js";
+import { createRoot, createSignal } from "solid-js";
 import plugin, {
+  createCacheHitHub,
+  formatCacheHit,
+  type CacheHitRpcClient,
   breakdownLines,
   type Breakdown,
   toggleSegments,
@@ -351,6 +354,12 @@ describe("footer and placement", () => {
     expect(footerLine(ready, true).startsWith("▼")).toBe(true);
   });
 
+  test("Home footer is unchanged", () => {
+    const ready: FeedState = { kind: "ready", summary: SUMMARY };
+    expect(footerLine(ready, false)).toBe("▶ $12.34 this month");
+    expect(footerLine(ready, true)).not.toContain("cache");
+  });
+
   test("error is spelled out in the footer too", () => {
     expect(footerLine({ kind: "error" }, false)).toBe("▶ Error this month");
   });
@@ -442,5 +451,163 @@ describe("cache stall warnings", () => {
       message: expect.stringContaining("cache stalled 5 steps, ~$2.50"),
     });
     expect(stallToast({})).toBeNull();
+  });
+});
+
+describe("cache hit percentage", () => {
+  test("Ordinary ratio", () => {
+    expect(formatCacheHit(0.874)).toBe("87%");
+  });
+
+  test("Tiny non-zero ratio", () => {
+    expect(formatCacheHit(0.003)).toBe("<1%");
+  });
+
+  test("Almost-perfect ratio", () => {
+    expect(formatCacheHit(0.997)).toBe("99%");
+  });
+
+  test("Exact extremes", () => {
+    expect([formatCacheHit(0), formatCacheHit(1)]).toEqual(["0%", "100%"]);
+  });
+});
+
+function fakeCacheClient(impl: (sessionID: string) => Promise<unknown>) {
+  const calls: string[] = [];
+  const handlers = new Set<() => void>();
+  const client: CacheHitRpcClient = {
+    cacheHit: async ({ sessionID }) => {
+      calls.push(sessionID);
+      return impl(sessionID);
+    },
+    events: {
+      on: (_name, handler) => {
+        const wrapped = () => handler({ data: {} });
+        handlers.add(wrapped);
+        return () => void handlers.delete(wrapped);
+      },
+    },
+  };
+  return { client, calls, emit: () => handlers.forEach((h) => h()) };
+}
+
+const reply = (ratio: number | null) => Promise.resolve({ ratio });
+
+describe("cache hit feed", () => {
+  test("Refreshes on change", async () => {
+    jest.useFakeTimers();
+    let ratio = 0.5;
+    const { client, calls, emit } = fakeCacheClient(() => reply(ratio));
+    await createRoot(async (dispose) => {
+      const shown = createCacheHitHub(() => client).ratio(() => "a");
+      expect(shown()).toBeNull();
+      await flush();
+      expect(shown()).toBe(0.5);
+      ratio = 0.6;
+      emit();
+      await flush();
+      expect(shown()).toBe(0.6);
+      jest.advanceTimersByTime(60_000);
+      await flush();
+      expect(calls.length).toBe(3);
+      dispose();
+    });
+  });
+
+  test("Value stays during a refresh", async () => {
+    let next: Promise<unknown> = reply(0.5);
+    const { client, emit } = fakeCacheClient(() => next);
+    await createRoot(async (dispose) => {
+      const shown = createCacheHitHub(() => client).ratio(() => "a");
+      await flush();
+      next = new Promise(() => {});
+      emit();
+      await flush();
+      expect(shown()).toBe(0.5);
+      dispose();
+    });
+  });
+
+  test("Session change clears the value", async () => {
+    const { client } = fakeCacheClient((id) =>
+      id === "a" ? reply(0.5) : new Promise(() => {}),
+    );
+    await createRoot(async (dispose) => {
+      const [id, setId] = createSignal("a");
+      const shown = createCacheHitHub(() => client).ratio(id);
+      await flush();
+      expect(shown()).toBe(0.5);
+      setId("b");
+      expect(shown()).toBeNull();
+      dispose();
+    });
+  });
+
+  test("Stale response is ignored", async () => {
+    const resolvers = new Map<string, (value: unknown) => void>();
+    const { client } = fakeCacheClient(
+      (id) => new Promise((resolve) => resolvers.set(id, resolve)),
+    );
+    await createRoot(async (dispose) => {
+      const [id, setId] = createSignal("a");
+      const shown = createCacheHitHub(() => client).ratio(id);
+      await flush();
+      setId("b");
+      await flush();
+      resolvers.get("b")!({ ratio: 0.9 });
+      await flush();
+      resolvers.get("a")!({ ratio: 0.1 });
+      await flush();
+      expect(shown()).toBe(0.9);
+      dispose();
+    });
+  });
+
+  test("Both slots share one request", async () => {
+    const { client, calls, emit } = fakeCacheClient(() => reply(0.5));
+    await createRoot(async (dispose) => {
+      const hub = createCacheHitHub(() => client);
+      hub.ratio(() => "a");
+      hub.ratio(() => "a");
+      await flush();
+      expect(calls).toEqual(["a"]);
+      emit();
+      await flush();
+      expect(calls).toEqual(["a", "a"]);
+      dispose();
+    });
+  });
+
+  test("Older server without the method", async () => {
+    jest.useFakeTimers();
+    const { client, calls } = fakeCacheClient(() =>
+      Promise.reject(new Error("no such method")),
+    );
+    await createRoot(async (dispose) => {
+      const shown = createCacheHitHub(() => client).ratio(() => "a");
+      await flush();
+      jest.advanceTimersByTime(30_000);
+      await flush();
+      expect(shown()).toBeNull();
+      expect(calls.length).toBe(1);
+      dispose();
+    });
+  });
+
+  test("Recovers on the next refresh", async () => {
+    let fail = true;
+    const { client, emit } = fakeCacheClient(() =>
+      fail ? Promise.reject(new Error("down")) : reply(0.7),
+    );
+    await createRoot(async (dispose) => {
+      const shown = createCacheHitHub(() => client).ratio(() => "a");
+      await flush();
+      expect(shown()).toBeNull();
+      fail = false;
+      emit();
+      await flush();
+      expect(shown()).toBe(0.7);
+      dispose();
+    });
   });
 });

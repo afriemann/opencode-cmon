@@ -1,4 +1,5 @@
 import { formatUsd } from "./money";
+import { cacheReadRatio } from "./cache-hit";
 import { priceKey, rowAddOn, selectTier, type PriceTable } from "./pricing";
 import { localMonthRange, RETENTION_MONTHS, retentionCutoff } from "./time";
 import type { CostRow } from "./types";
@@ -302,7 +303,6 @@ function statsOf(
     tokens.reasoning += row.reasoningTokens ?? 0;
   }
   const micros = sum(entries);
-  const cacheTokens = tokens.cacheRead + tokens.cacheWrite;
   return {
     key,
     ...(keys ? { keys } : {}),
@@ -311,11 +311,7 @@ function statsOf(
     steps,
     avgMicros: steps === 0 ? null : Math.round(micros / steps),
     tokens,
-    cacheReadRatio:
-      cacheTokens === 0
-        ? null
-        : tokens.cacheRead /
-          (tokens.input + tokens.cacheRead + tokens.cacheWrite),
+    cacheReadRatio: cacheReadRatio(tokens),
     failedMicros,
     stalledSteps: entries.filter((e) => stalledIds.has(e.row.id)).length,
   };

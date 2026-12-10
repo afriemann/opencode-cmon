@@ -69,6 +69,20 @@ export const CostRpc = Rpc.define({
         required: ["revision", "totalMicros", "agents", "complete"],
       },
     },
+    cacheHit: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" } },
+        required: ["sessionID"],
+      },
+      output: {
+        type: "object",
+        properties: {
+          ratio: { anyOf: [{ type: "number" }, { type: "null" }] },
+        },
+        required: ["ratio"],
+      },
+    },
   },
   events: {
     cacheStall: {

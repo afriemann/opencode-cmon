@@ -405,6 +405,55 @@ describe("store", () => {
     });
   });
 
+  describe("month cache hit", () => {
+    test("Month ratio over all sessions", () => {
+      const store = open();
+      store.upsertLive(
+        row({
+          id: "parent",
+          tokens: { input: 50, cacheRead: 150, cacheWrite: 50 },
+        }),
+      );
+      store.upsertLive(
+        row({
+          id: "child",
+          sessionId: "ses_child",
+          parentSessionId: "ses_1",
+          tokens: { input: 50, cacheRead: 150, cacheWrite: 50 },
+        }),
+      );
+      expect(store.summaryInputs(0, 10_000).cacheRatio).toBe(0.6);
+    });
+
+    test("Rows outside the range are excluded", () => {
+      const store = open();
+      store.upsertLive(
+        row({
+          id: "in",
+          createdAt: 5_000,
+          tokens: { input: 50, cacheRead: 50, cacheWrite: 0 },
+        }),
+      );
+      store.upsertLive(
+        row({
+          id: "before",
+          createdAt: 500,
+          tokens: { input: 0, cacheRead: 900, cacheWrite: 0 },
+        }),
+      );
+      expect(store.summaryInputs(1_000, 10_000).cacheRatio).toBe(0.5);
+    });
+
+    test("No cache tokens in the month gives null", () => {
+      const store = open();
+      expect(store.summaryInputs(0, 10_000).cacheRatio).toBeNull();
+      store.upsertLive(
+        row({ tokens: { input: 100, cacheRead: 0, cacheWrite: 0 } }),
+      );
+      expect(store.summaryInputs(0, 10_000).cacheRatio).toBeNull();
+    });
+  });
+
   describe("token fill", () => {
     test("idsMissingTokens lists NULL-token rows since a cutoff", () => {
       const store = open();

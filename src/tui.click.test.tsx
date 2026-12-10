@@ -18,16 +18,23 @@ interface Setup {
   readonly open?: boolean;
   readonly width?: number;
   readonly summary?: () => Promise<Summary>;
-  readonly ratio?: number | null;
+  /** The summary's `cacheRatio`; omitted from the summary when undefined (older server). */
+  readonly ratio?: number | null | undefined;
 }
 
-function context({ open = true, summary }: Setup, saves: unknown[]) {
+function context(
+  { open = true, summary, ratio }: Setup,
+  saves: unknown[],
+) {
   const [view, setView] = createStore({ open });
   const color = (base: string) => ({ base });
   return {
     client: {
       rpc: () => ({
-        summary: summary ?? (async () => SUMMARY),
+        summary:
+          summary ??
+          (async () =>
+            ratio === undefined ? SUMMARY : { ...SUMMARY, cacheRatio: ratio }),
         events: { on: () => () => {} },
       }),
     },
@@ -56,10 +63,7 @@ async function render(setup: Setup = {}) {
   const saves: unknown[] = [];
   const t = await testRender(
     () => (
-      <CostSidebar
-        context={context(setup, saves)}
-        cacheRatio={() => setup.ratio ?? null}
-      />
+      <CostSidebar context={context(setup, saves)} />
     ),
     { width, height: 8 },
   );
@@ -216,10 +220,49 @@ describe("sidebar cache hit", () => {
     t.renderer.destroy();
   });
 
-  test("Header without a ratio", async () => {
-    const { t, frame } = await render({ ratio: null });
-    expect((await frame()).join("\n")).not.toContain("cache");
+  test.each([
+    ["null", null],
+    ["absent", undefined],
+  ])("Header without a ratio: %s", async (_label, ratio) => {
+    const { t, frame } = await render({ ratio });
+    const text = (await frame()).join("\n");
+    expect(text).not.toContain("cache");
+    expect(text).not.toContain("Error");
     t.renderer.destroy();
+  });
+
+  test("Ratio does not depend on the session", async () => {
+    const claims: Array<{
+      prepend?: string;
+      render: (props: unknown) => never;
+    }> = [];
+    const base = context({ ratio: 0.87 }, []) as unknown as {
+      client: { rpc: () => Record<string, unknown> };
+    };
+    const rpc = base.client.rpc();
+    const fake = {
+      ...base,
+      client: {
+        rpc: () => ({ ...rpc, cacheHit: async () => ({ ratio: 0.1 }) }),
+      },
+      ui: {
+        slot: (claim: (typeof claims)[number]) => (
+          claims.push(claim),
+          async () => {}
+        ),
+      },
+    };
+    (plugin as unknown as { setup: (c: unknown) => unknown }).setup(fake);
+    const claim = claims.find((c) => c.prepend === "sidebar.content")!;
+    const t = await testRender(() => claim.render({ sessionID: "ses_1" }), {
+      width: 40,
+      height: 4,
+    });
+    await Bun.sleep(20);
+    await t.renderOnce();
+    const frame = t.captureCharFrame();
+    t.renderer.destroy();
+    expect(frame).toContain("cache 87%");
   });
 
   test("Opened block keeps the ratio", async () => {
@@ -227,6 +270,30 @@ describe("sidebar cache hit", () => {
     expect((await frame())[0]!.trimEnd()).toBe(
       "▼ This month: $12.34 · cache 87%",
     );
+    t.renderer.destroy();
+  });
+
+  test("Incomplete summary keeps the ratio exact", async () => {
+    const { t, frame } = await render({
+      open: false,
+      width: 40,
+      summary: async () => ({ ...SUMMARY, complete: false, cacheRatio: 0.87 }),
+    });
+    expect((await frame())[0]!.trimEnd()).toBe(
+      "▶ This month: ~$12.34 · cache 87%",
+    );
+    t.renderer.destroy();
+  });
+
+  test("Summary failure shows no ratio", async () => {
+    const { t, frame } = await render({
+      summary: async () => {
+        throw new Error("rpc down");
+      },
+    });
+    const text = (await frame()).join("\n");
+    expect(text).toContain("Error");
+    expect(text).not.toContain("cache");
     t.renderer.destroy();
   });
 
@@ -256,7 +323,7 @@ describe("prompt footer cache hit", () => {
   }
 
   test("Shown beside the prompt", async () => {
-    expect(await renderStatus(0.87)).toContain("cache 87%");
+    expect(await renderStatus(0.87)).toContain("cache 87% ·");
   });
 
   test("Shown in shell mode", async () => {
@@ -291,10 +358,12 @@ describe("prompt footer cache hit", () => {
     await t.renderOnce();
     const frame = t.captureCharFrame();
     t.renderer.destroy();
-    expect(frame).toContain("cache 87%");
+    expect(frame).toContain("cache 87% ·");
   });
 
   test("Absent without a session or ratio", async () => {
-    expect(await renderStatus(null)).not.toContain("cache");
+    const text = await renderStatus(null);
+    expect(text).not.toContain("cache");
+    expect(text).not.toContain("·");
   });
 });

@@ -135,6 +135,7 @@ export default Plugin.define({
           models: built.models,
           providers: built.providers,
           complete: built.complete,
+          cacheRatio: inputs.cacheRatio,
         };
       },
     });

@@ -52,6 +52,7 @@ export const CostRpc = Rpc.define({
             },
           },
           complete: { type: "boolean" },
+          cacheRatio: { anyOf: [{ type: "number" }, { type: "null" }] },
           stalls: {
             type: "array",
             items: {

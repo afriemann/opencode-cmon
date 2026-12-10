@@ -645,6 +645,7 @@ export class Store {
     models: ModelTotal[];
     providers: ProviderTotal[];
     candidates: Candidate[];
+    cacheRatio: number | null;
   } {
     const read = this.db.transaction(() => {
       const agents = this.totalsBy<AgentTotal>("agent", "agent", from, to);
@@ -690,21 +691,35 @@ export class Store {
         outputTokens: row.tokens_output,
         reasoningTokens: row.tokens_reasoning,
       }));
-      return { agents, models, providers, candidates };
+      const cacheRatio = this.cacheRatioWhere(
+        "created_at >= $from AND created_at < $to",
+        { $from: from, $to: to },
+      );
+      return { agents, models, providers, candidates, cacheRatio };
     });
     return { revision: this.revisionCounter, ...read.deferred() };
   }
 
   /** Cache hit ratio over all rows recorded for exactly this session (sub-agent sessions excluded). */
   sessionCacheHit(sessionId: string): number | null {
+    return this.cacheRatioWhere("session_id = $session", {
+      $session: sessionId,
+    });
+  }
+
+  /** Token columns are written together, so unknown-token rows add nothing to the sums. */
+  private cacheRatioWhere(
+    where: string,
+    params: Record<string, string | number>,
+  ): number | null {
     const sums = this.db
       .query(
         `SELECT COALESCE(SUM(tokens_input), 0) AS input,
                 COALESCE(SUM(tokens_cache_read), 0) AS cacheRead,
                 COALESCE(SUM(tokens_cache_write), 0) AS cacheWrite
-         FROM cost_entry WHERE session_id = $session`,
+         FROM cost_entry WHERE ${where}`,
       )
-      .get({ $session: sessionId }) as CacheTokenSums;
+      .get(params) as CacheTokenSums;
     return cacheReadRatio(sums);
   }
 

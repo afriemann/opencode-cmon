@@ -63,6 +63,8 @@ export interface Summary {
   readonly providers: readonly ProviderTotal[];
   /** False when some row that could carry a cache-write cost could not be priced. */
   readonly complete: boolean;
+  /** Cache-read share of input-side tokens over the range; null or absent (older server) when unknown. */
+  readonly cacheRatio?: number | null;
   /** Ongoing cache stalls, highest wasted cost first; absent on servers without stall detection. */
   readonly stalls?: readonly StallSummary[];
 }

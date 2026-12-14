@@ -202,3 +202,30 @@ describe("buildSummary", () => {
     ]);
   });
 });
+
+describe("buildSummary gateway rows", () => {
+  test("derived gateway cost is added under the recorded provider and model keys", () => {
+    const result = buildSummary(
+      {
+        agents: [{ agent: "build", micros: 0 }],
+        models: [{ model: "github_copilot/claude-sonnet-5.5", micros: 0 }],
+        providers: [{ provider: "litellm", micros: 0 }],
+      },
+      [
+        candidate({
+          providerId: "litellm",
+          modelId: "github_copilot/claude-sonnet-5.5",
+          tokens: { input: 1000, cacheRead: 0, cacheWrite: 0 },
+          outputTokens: 100,
+          reasoningTokens: 0,
+        }),
+      ],
+      CATALOG,
+    );
+    expect(result.totalMicros).toBe(3_000);
+    expect(result.models).toEqual([
+      { model: "github_copilot/claude-sonnet-5.5", micros: 3_000 },
+    ]);
+    expect(result.providers).toEqual([{ provider: "litellm", micros: 3_000 }]);
+  });
+});

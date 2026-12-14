@@ -2,6 +2,9 @@
 export const CACHE_WRITE_MULTIPLIER = 1.25;
 /** The only provider whose Claude cache writes are billed but priced at 0 by opencode. */
 export const COPILOT_PROVIDER = "github-copilot";
+/** The self-hosted gateway that forwards `github_copilot/<id>` models to GitHub Copilot; opencode records those steps at cost 0. */
+export const GATEWAY_PROVIDER = "litellm";
+export const GATEWAY_COPILOT_PREFIX = "github_copilot/";
 const CLAUDE_FAMILY_PREFIX = "claude";
 const CLAUDE_ID_PREFIX = "claude-";
 
@@ -37,6 +40,21 @@ export type PriceTable = ReadonlyMap<string, ModelPrice>;
 
 export function priceKey(providerId: string, modelId: string): string {
   return `${providerId}/${modelId}`;
+}
+
+function isGatewayCopilot(providerId: string, modelId: string): boolean {
+  return providerId === GATEWAY_PROVIDER && modelId.startsWith(GATEWAY_COPILOT_PREFIX);
+}
+
+/** The catalog entry that prices a row: a gateway Copilot model resolves to its `github-copilot` entry. */
+export function lookupPrice(
+  catalog: PriceTable,
+  providerId: string,
+  modelId: string,
+): ModelPrice | undefined {
+  return isGatewayCopilot(providerId, modelId)
+    ? catalog.get(priceKey(COPILOT_PROVIDER, modelId.slice(GATEWAY_COPILOT_PREFIX.length)))
+    : catalog.get(priceKey(providerId, modelId));
 }
 
 function finiteOrZero(value: unknown): number {
@@ -143,7 +161,13 @@ export function cacheWriteExtraMicros(
 
 /** Outcome of pricing one row's cache-write add-on. */
 export type AddOn =
-  | { readonly kind: "micros"; readonly micros: number }
+  | {
+      readonly kind: "micros";
+      /** Micro-USD to add to the recorded cost. */
+      readonly micros: number;
+      /** The part of `micros` that is the Claude cache-write add-on; set for gateway rows only. */
+      readonly cacheWriteMicros?: number;
+    }
   | { readonly kind: "unknown"; readonly reason: "tokens" }
   | {
       readonly kind: "unknown";
@@ -165,6 +189,8 @@ export function rowAddOn(
   },
   catalog: PriceTable,
 ): AddOn {
+  if (isGatewayCopilot(row.providerId, row.modelId))
+    return gatewayAddOn(row, catalog);
   const key = priceKey(row.providerId, row.modelId);
   const price = catalog.get(key);
   if (!addOnApplies(row.providerId, row.modelId, price)) return NO_ADD_ON;
@@ -172,6 +198,36 @@ export function rowAddOn(
   if (!price || price.cost.length === 0)
     return { kind: "unknown", reason: "price", key };
   return { kind: "micros", micros: cacheWriteExtraMicros(row.tokens, price, row) };
+}
+
+/**
+ * A gateway row carries no cost from opencode, so a row recorded at 0 gets the whole cost from the
+ * catalog entry: token prices of the selected tier plus, for Claude, the cache-write add-on (other
+ * models pay cache writes at the tier's cache-write price). A row with a recorded cost keeps it and
+ * only follows the shared cache-write rule. A missing entry derives 0.
+ */
+function gatewayAddOn(
+  row: Parameters<typeof rowAddOn>[0],
+  catalog: PriceTable,
+): AddOn {
+  const { tokens, outputTokens, reasoningTokens } = row;
+  if (tokens === null || outputTokens === null || reasoningTokens === null)
+    return { kind: "unknown", reason: "tokens" };
+  const price = lookupPrice(catalog, row.providerId, row.modelId);
+  const tier = price && selectTier(price.cost, tokens);
+  if (!price || !tier) return { kind: "micros", micros: 0, cacheWriteMicros: 0 };
+  const claude = isCopilotClaude(price);
+  const cacheWriteMicros = cacheWriteExtraMicros(tokens, price, row);
+  const base =
+    row.costMicros > 0
+      ? 0
+      : Math.round(
+          tokens.input * tier.input +
+            tokens.cacheRead * tier.cache.read +
+            (outputTokens + reasoningTokens) * (tier.output ?? 0) +
+            (claude ? 0 : tokens.cacheWrite * tier.cache.write),
+        );
+  return { kind: "micros", micros: base + cacheWriteMicros, cacheWriteMicros };
 }
 
 function parseTier(value: unknown): CostTier | undefined {

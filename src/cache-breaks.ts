@@ -10,7 +10,7 @@ import {
   type PricedRow,
   type Range,
 } from "./analysis";
-import { priceKey, selectTier } from "./pricing";
+import { lookupPrice, priceKey, selectTier } from "./pricing";
 
 export const CACHE_BREAKS_MAX_LIMIT = 30;
 /** Steps with known tokens a session needs before it is examined. */
@@ -215,7 +215,7 @@ function wasteOf(
     return { omitted: "no frozen or full-miss steps to price" };
   const tierOf = (step: Step) => {
     const { row } = step.entry;
-    const model = catalog.get(priceKey(row.providerId, row.modelId));
+    const model = lookupPrice(catalog, row.providerId, row.modelId);
     return model && row.tokens ? selectTier(model.cost, row.tokens) : undefined;
   };
   const reads = steps.flatMap((s) => tierOf(s)?.cache.read ?? []);

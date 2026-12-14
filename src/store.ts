@@ -3,7 +3,12 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { cacheReadRatio, type CacheTokenSums } from "./cache-hit";
-import { COPILOT_PROVIDER, type TokenCounts } from "./pricing";
+import {
+  COPILOT_PROVIDER,
+  GATEWAY_COPILOT_PREFIX,
+  GATEWAY_PROVIDER,
+  type TokenCounts,
+} from "./pricing";
 import type {
   AgentTotal,
   Candidate,
@@ -661,10 +666,19 @@ export class Store {
           `SELECT agent, provider_id, model_id, tokens_input, tokens_cache_read, tokens_cache_write,
                   cost_micros, tokens_output, tokens_reasoning
            FROM cost_entry WHERE created_at >= $from AND created_at < $to
-             AND provider_id = $provider
-             AND (tokens_cache_write > 0 OR tokens_cache_write IS NULL)`,
+             AND ((provider_id = $provider
+                   AND (tokens_cache_write > 0 OR tokens_cache_write IS NULL))
+               OR (provider_id = $gateway
+                   AND substr(model_id, 1, $prefixLength) = $prefix))`,
         )
-        .all({ $from: from, $to: to, $provider: COPILOT_PROVIDER }) as Array<{
+        .all({
+          $from: from,
+          $to: to,
+          $provider: COPILOT_PROVIDER,
+          $gateway: GATEWAY_PROVIDER,
+          $prefix: GATEWAY_COPILOT_PREFIX,
+          $prefixLength: GATEWAY_COPILOT_PREFIX.length,
+        }) as Array<{
         agent: string;
         provider_id: string;
         model_id: string;

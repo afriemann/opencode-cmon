@@ -1,6 +1,6 @@
 import { formatUsd } from "./money";
 import { cacheReadRatio } from "./cache-hit";
-import { priceKey, rowAddOn, selectTier, type PriceTable } from "./pricing";
+import { lookupPrice, rowAddOn, selectTier, type PriceTable } from "./pricing";
 import { localMonthRange, RETENTION_MONTHS, retentionCutoff } from "./time";
 import type { CostRow } from "./types";
 
@@ -160,7 +160,7 @@ export function price(rows: readonly CostRow[], catalog: PriceTable): Priced {
     return {
       row,
       micros: row.costMicros + addOn.micros,
-      addOnMicros: addOn.micros,
+      addOnMicros: addOn.cacheWriteMicros ?? addOn.micros,
     };
   });
   return { rows: priced, unpricedRows };
@@ -498,7 +498,7 @@ function stallSavings(
 ): number | undefined {
   let savings = 0;
   for (const { row } of run) {
-    const price = catalog.get(priceKey(row.providerId, row.modelId));
+    const price = lookupPrice(catalog, row.providerId, row.modelId);
     const tier = price && row.tokens && selectTier(price.cost, row.tokens);
     if (!tier || !row.tokens) return undefined;
     // USD per million tokens equals micro-USD per token.

@@ -397,3 +397,93 @@ describe("rowAddOn per-row cache-write decision", () => {
     expect(rowAddOn(big, tiered)).toEqual({ kind: "micros", micros: 200_000 });
   });
 });
+
+describe("gateway rows priced from the github-copilot catalog", () => {
+  const catalog = new Map<string, ModelPrice>([
+    [
+      "github-copilot/claude-sonnet-5.5",
+      {
+        ...SONNET,
+        cost: [{ input: 2, output: 10, cache: { read: 0.2, write: 0 } }],
+      },
+    ],
+    [
+      "github-copilot/gpt-6.1-sol",
+      {
+        providerId: "github-copilot",
+        modelId: "gpt-6.1-sol",
+        family: "gpt",
+        cost: [{ input: 1, output: 8, cache: { read: 0.1, write: 0.5 } }],
+      },
+    ],
+  ]);
+  const gateway = (modelId: string, over: Record<string, unknown> = {}) => ({
+    providerId: "litellm",
+    modelId,
+    tokens: { input: 1000, cacheRead: 2000, cacheWrite: 4000 },
+    costMicros: 0,
+    outputTokens: 500,
+    reasoningTokens: 100,
+    ...over,
+  });
+
+  test("a Claude row is priced with the 1.25x cache-write add-on", () => {
+    expect(rowAddOn(gateway("github_copilot/claude-sonnet-5.5"), catalog)).toEqual({
+      kind: "micros",
+      micros: 18_400,
+      cacheWriteMicros: 10_000,
+    });
+  });
+
+  test("a non-Claude row is priced from its tier including the cache-write price", () => {
+    expect(
+      rowAddOn(gateway("github_copilot/gpt-6.1-sol", { reasoningTokens: 0 }), catalog),
+    ).toEqual({ kind: "micros", micros: 7_200, cacheWriteMicros: 0 });
+  });
+
+  test("a self-hosted model stays at its recorded cost", () => {
+    expect(rowAddOn(gateway("qwen4-35b-a3b"), catalog)).toEqual({
+      kind: "micros",
+      micros: 0,
+    });
+  });
+
+  test("an unknown github_copilot/ model derives 0", () => {
+    expect(rowAddOn(gateway("github_copilot/nope-1"), catalog)).toEqual({
+      kind: "micros",
+      micros: 0,
+      cacheWriteMicros: 0,
+    });
+  });
+
+  test("a recorded cost above 0 keeps its cost and adds nothing for a non-Claude row", () => {
+    expect(
+      rowAddOn(
+        gateway("github_copilot/gpt-6.1-sol", { costMicros: 5_000 }),
+        catalog,
+      ),
+    ).toEqual({ kind: "micros", micros: 0, cacheWriteMicros: 0 });
+  });
+
+  test("unknown tokens cannot be priced", () => {
+    expect(
+      rowAddOn(gateway("github_copilot/gpt-6.1-sol", { tokens: null }), catalog),
+    ).toEqual({ kind: "unknown", reason: "tokens" });
+  });
+
+  test("a github-copilot row is priced as before", () => {
+    expect(
+      rowAddOn(
+        {
+          providerId: "github-copilot",
+          modelId: "claude-sonnet-5.5",
+          tokens: { input: 1000, cacheRead: 2000, cacheWrite: 4000 },
+          costMicros: 8_400,
+          outputTokens: 500,
+          reasoningTokens: 100,
+        },
+        catalog,
+      ),
+    ).toEqual({ kind: "micros", micros: 10_000 });
+  });
+});

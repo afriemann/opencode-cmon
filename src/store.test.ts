@@ -330,6 +330,27 @@ describe("store", () => {
     });
   });
 
+  describe("gateway candidates", () => {
+    test("candidates include litellm github_copilot/ rows regardless of cache writes, not other litellm rows", () => {
+      const store = open();
+      const gateway = { providerId: "litellm", costMicros: 0 };
+      store.upsertLive(
+        row({
+          ...gateway,
+          id: "g1",
+          modelId: "github_copilot/gpt-6.1-sol",
+          tokens: { input: 1, cacheRead: 1, cacheWrite: 0 },
+        }),
+      );
+      store.upsertLive(row({ ...gateway, id: "g2", modelId: "githubXcopilot/x" }));
+      store.upsertLive(row({ ...gateway, id: "g3", modelId: "qwen4-35b-a3b" }));
+      const { candidates } = store.summaryInputs(0, 10_000);
+      expect(candidates.map((c) => c.modelId)).toEqual([
+        "github_copilot/gpt-6.1-sol",
+      ]);
+    });
+  });
+
   describe("candidate pricing inputs", () => {
     test("candidates carry the recorded cost and output tokens", () => {
       const store = open();

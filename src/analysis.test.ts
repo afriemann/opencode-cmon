@@ -6,6 +6,7 @@ import {
   buildReport,
   capText,
   parsePeriod,
+  price,
   renderHotspots,
   renderReport,
   validateLimit,
@@ -891,5 +892,28 @@ describe("cache stalls", () => {
     expect(renderReport(report(rows, { groupBy: "model" }))).toContain(
       "stalled 6",
     );
+  });
+});
+
+describe("price gateway rows", () => {
+  test("a gateway Copilot row gets its derived cost and keeps its recorded keys", () => {
+    const catalog = parseCatalog([
+      {
+        id: "gpt-6.1-sol",
+        providerID: "github-copilot",
+        cost: [{ input: 1, output: 8, cache: { read: 0.1, write: 0.5 } }],
+      },
+    ]);
+    const gateway = row({
+      providerId: "litellm",
+      modelId: "github_copilot/gpt-6.1-sol",
+      costMicros: 0,
+      tokens: { input: 1000, cacheRead: 0, cacheWrite: 0 },
+      outputTokens: 100,
+      reasoningTokens: 0,
+    });
+    const { rows } = price([gateway], catalog);
+    expect(rows[0]?.micros).toBe(1_800);
+    expect(rows[0]?.row.providerId).toBe("litellm");
   });
 });
